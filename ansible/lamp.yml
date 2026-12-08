@@ -1,0 +1,130 @@
+---
+- name: Déploiement LAMP sur les serveurs web
+  hosts: webservers
+  vars:
+    mysql_socket: /run/mysqld/mysqld.sock
+
+  tasks:
+    - name: Mettre à jour le cache APT et le système
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        upgrade: safe
+
+    - name: Installer Apache, MariaDB, PHP et le connecteur Python
+      ansible.builtin.apt:
+        name:
+          - apache2
+          - mariadb-server
+          - php
+          - libapache2-mod-php
+          - php-mysql
+          - python3-pymysql
+        state: present
+
+    - name: Définir le ServerName (évite l'avertissement AH00558)
+      ansible.builtin.copy:
+        dest: /etc/apache2/conf-available/servername.conf
+        content: "ServerName localhost\n"
+        mode: "0644"
+      notify: Recharger Apache
+
+    - name: Activer la configuration servername
+      ansible.builtin.command: a2enconf servername
+      args:
+        creates: /etc/apache2/conf-enabled/servername.conf
+      notify: Recharger Apache
+
+    - name: Démarrer et activer Apache et MariaDB
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - apache2
+        - mariadb
+
+    - name: Sécurisation - supprimer les utilisateurs anonymes
+      community.mysql.mysql_user:
+        name: ""
+        host_all: true
+        state: absent
+        login_unix_socket: "{{ mysql_socket }}"
+        column_case_sensitive: true
+
+    - name: Sécurisation - supprimer la base de test
+      community.mysql.mysql_db:
+        name: test
+        state: absent
+        login_unix_socket: "{{ mysql_socket }}"
+
+    - name: Créer la base applicative
+      community.mysql.mysql_db:
+        name: "{{ db_name }}"
+        state: present
+        login_unix_socket: "{{ mysql_socket }}"
+
+    - name: Créer l'utilisateur applicatif (droits limités à sa base)
+      community.mysql.mysql_user:
+        name: "{{ db_user }}"
+        password: "{{ db_password }}"
+        host: localhost
+        priv: "{{ db_name }}.*:ALL"
+        state: present
+        login_unix_socket: "{{ mysql_socket }}"
+      no_log: true
+
+    - name: Créer la table de test et une ligne de données
+      community.mysql.mysql_query:
+        login_db: "{{ db_name }}"
+        login_unix_socket: "{{ mysql_socket }}"
+        query:
+          - CREATE TABLE IF NOT EXISTS messages (id INT PRIMARY KEY, texte VARCHAR(100))
+          - INSERT IGNORE INTO messages VALUES (1, 'Déployé par Ansible')
+      register: sql
+      changed_when: sql.rowcount[1] > 0
+
+    - name: Déployer la page de santé PHP
+      ansible.builtin.copy:
+        dest: /var/www/html/sante.php
+        content: "<?php echo 'PHP OK - ' . phpversion();\n"
+        owner: root
+        group: www-data
+        mode: "0640"
+
+  post_tasks:
+    - name: Vérifier que PHP répond via Apache
+      ansible.builtin.uri:
+        url: http://localhost/sante.php
+        return_content: true
+      register: sante
+      failed_when: "'PHP OK' not in sante.content"
+
+    - name: Vérifier la connexion PHP vers MariaDB
+      ansible.builtin.command:
+        argv:
+          - php
+          - -r
+          - >-
+            $c = new mysqli('localhost', getenv('DB_USER'), getenv('DB_PASS'), getenv('DB_NAME'));
+            echo 'BDD OK - ' . $c->query('SELECT COUNT(*) FROM messages')->fetch_row()[0] . ' ligne(s)';
+      environment:
+        DB_USER: "{{ db_user }}"
+        DB_PASS: "{{ db_password }}"
+        DB_NAME: "{{ db_name }}"
+      register: bdd
+      changed_when: false
+      failed_when: "'BDD OK' not in bdd.stdout"
+      no_log: true
+
+    - name: Afficher le résultat des vérifications
+      ansible.builtin.debug:
+        msg:
+          - "{{ sante.content }}"
+          - "{{ bdd.stdout }}"
+
+  handlers:
+    - name: Recharger Apache
+      ansible.builtin.service:
+        name: apache2
+        state: reloaded

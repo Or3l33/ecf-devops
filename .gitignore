@@ -1,0 +1,9 @@
+.env
+*.log
+*credentials*
+.vault_pass
+*.docx
+*.pdf
+*.png
+desktop.ini
+~$*

@@ -1,0 +1,4 @@
+---
+db_name: lamp_test
+db_user: lamp_user
+db_password: "{{ vault_db_password }}"

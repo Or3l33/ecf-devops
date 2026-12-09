@@ -7,3 +7,5 @@
 *.png
 desktop.ini
 ~$*
+app.env
+*~

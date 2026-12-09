@@ -17,4 +17,5 @@ COPY composer.json ./
 RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
 
 # Code de l'application
-COPY index.php ./
+COPY index.php db.php ./
+ENV APP_VERSION=1.1
